@@ -122,6 +122,21 @@ no navegador. Sem a extensão, o campo de nome manual continua funcionando como
 fallback. A ponte usa `window.postMessage`; abrir o `web/index.html` local
 (`file://`) não recebe o contexto — use a publicação no GitHub Pages.
 
+### A imagem é do paciente em edição? (Laudo-Guard 50.1.0+)
+
+Com a extensão ativa, cada imagem carregada é conferida contra o **paciente** mostrado no
+cartão do Laudo-Guard, e embaixo dela aparece *"✓ Deste paciente"*, *"⚠ É de outro
+paciente"* ou *"Sem identificação"*. O AN não conta: a montagem pode juntar mais de um
+exame do mesmo paciente. Com imagem de outro paciente na fila, o painel **não é gerado
+sozinho** ao completar 4 imagens: é preciso clicar em **"Gerar painel"**.
+
+- A origem vem do nome do arquivo, do que o Laudo-Guard e o Laudo-Guard-Plus geraram
+  neste navegador e, nas versões que respondem, do visualizador Lynx.
+- O painel gerado também é registrado, com a origem das imagens de dentro. Ao colá-lo no
+  laudo, a extensão e o Plus sabem de quem ele é, mesmo sem o nome do arquivo.
+- Para a extensão vão só a impressão digital dos pixels (SHA-256), o ID, o AN e o nome do
+  exame. **A imagem não sai da página.**
+
 ## Formato WebRIS-safe
 
 Os painéis são gerados num **canvas 640×500 px** (largura nativa da coluna)

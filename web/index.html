@@ -199,6 +199,12 @@
   .cap-input::placeholder { color: var(--text-dim); }
   .cap-input:focus { outline: none; border-color: var(--accent); }
 
+  /* ---------- De quem é a imagem (Laudo-Guard) ---------- */
+  .fig-selo { font-size: 11px; line-height: 1.3; color: var(--text-dim); }
+  .fig-selo.ok { color: var(--green); }
+  .fig-selo.aviso { color: var(--yellow); }
+  .fig-selo.grave { color: #FF7B72; font-weight: 600; }
+
   /* ---------- Marcadores de previsão das legendas ---------- */
   /* Faixa fantasma: onde a legenda daquela imagem vai cair, na mesma fração da
      altura da célula que ela terá no PNG (--ghost-h, calculada em JS). */
@@ -514,10 +520,10 @@
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
-const APP_VERSION = 'v3.16.0';  // marcador de versão exibido no cabeçalho
+const APP_VERSION = 'v3.17.0';  // marcador de versão exibido no cabeçalho
 
 // Contexto de paciente recebido do Laudo-Guard (extensão) via postMessage.
-let risPaciente = '', risIdPaciente = '', risExame = '', risFonte = '';
+let risPaciente = '', risIdPaciente = '', risAn = '', risExame = '', risFonte = '';
 let ultimoCtxKey = null;        // chave (id|exame) do último contexto aplicado — p/ detectar troca
 let manualPullUntil = 0;        // janela em que um pedido manual pede confirmação por toast
 let legendaPos = 'overlay';         // 'overlay' (na base, mantém tamanho) | 'strip' (faixa extra abaixo)
@@ -595,18 +601,22 @@ async function addFiles(fileList) {
   const files = [...fileList].filter(f => f.type.startsWith('image/'));
   if (!files.length) { toast('yellow', 'Nenhuma imagem', 'Selecione arquivos de imagem (PNG/JPG…)'); return; }
   let added = 0, skipped = 0;
+  const novas = [];
   for (const f of files) {
     if (images.length >= 4) { skipped++; continue; }
     const el = await loadImage(f);
     if (!el) { skipped++; continue; }
-    images.push({ id: nextId++, name: f.name, el, tf: defaultTf(), cap: '' });
+    const im = { id: nextId++, name: f.name, el, tf: defaultTf(), cap: '' };
+    images.push(im); novas.push([im, f]);
     added++;
   }
   renderEditor();
   if (added) toast('green', `✓ ${added} imagem(ns) adicionada(s)`, `Fila: ${images.length}/4`);
   if (skipped) toast('yellow', `${skipped} ignorada(s)`, 'A fila comporta no máximo 4 imagens');
-  // Ao completar 4, gera o painel automaticamente (sem disparar download).
-  if (images.length === 4) generatePanel();
+  await identificarImagens(novas);
+  // Ao completar 4, gera o painel automaticamente (sem disparar download) — menos com
+  // imagem de outro paciente: aí quem decide é o clique em "Gerar painel".
+  if (images.length === 4 && !images.some(deOutroPaciente)) generatePanel();
 }
 
 // ---------- editor ----------
@@ -640,6 +650,7 @@ function renderEditor() {
       aplicarGhost(tile, img, celulaPainel());
       wrap.appendChild(tile);
       wrap.appendChild(capInput(img));
+      seloDaFigura(wrap, img);
     } else {
       tile.className = 'tile';
       const plus = document.createElement('span'); plus.className = 'plus'; plus.textContent = '+';
@@ -1103,6 +1114,7 @@ function emitPanel(canvas, kind, restore) {
   const clamped = EXPORT_FORMATS[exportFormat].clamp ? fitForWebRIS(canvas) : canvas;
   // Legenda opcional impressa na imagem (aplicada por último, depois do clamp).
   const out = aplicarLegenda(clamped, comNome);
+  const origem = origemDoPainel(restore);
   out.toBlob((blob) => {
     if (!blob) { toast('red', 'Falha ao gerar', 'Não foi possível compor o PNG'); return; }
     const url = URL.createObjectURL(blob);
@@ -1111,6 +1123,7 @@ function emitPanel(canvas, kind, restore) {
     renderPanels();
     limparAvisoContexto();
     avisarPainelGerado();
+    void registrarPainel(blob, origem);
     toast('green', '✓ Imagem gerada', `${name} · #${number} — veja na galeria abaixo`);
   }, 'image/png');
 }
@@ -1175,6 +1188,7 @@ function reopenPanel(p) {
     setFit(r.fit || 'cover');
     renderEditor();
   }
+  void reavaliarImagens();
   toast('green', '✏️ Reaberto para edição', 'Imagens-fonte restauradas — ajuste e gere de novo');
   document.querySelector('.mode-switch').scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
@@ -1237,15 +1251,18 @@ async function addCompareFiles(side, fileList) {
   const files = [...fileList].filter(f => f.type.startsWith('image/'));
   if (!files.length) { toast('yellow', 'Nenhuma imagem', 'Selecione arquivos de imagem'); return; }
   let added = 0, skipped = 0;
+  const novas = [];
   for (const f of files) {
     if (list.length >= 2) { skipped++; continue; }
     const el = await loadImage(f);
     if (!el) { skipped++; continue; }
-    list.push({ id: nextId++, name: f.name, el, tf: defaultTf(), cap: '' });
+    const im = { id: nextId++, name: f.name, el, tf: defaultTf(), cap: '' };
+    list.push(im); novas.push([im, f]);
     added++;
   }
   renderCompare();
   if (skipped) toast('yellow', `${skipped} ignorada(s)`, 'Cada lado comporta no máximo 2 imagens');
+  await identificarImagens(novas);
 }
 
 function renderCompareColumn(side) {
@@ -1269,6 +1286,7 @@ function renderCompareColumn(side) {
     aplicarGhost(tile, img, celulaCompare());
     wrap.appendChild(tile);
     wrap.appendChild(capInput(img));
+    seloDaFigura(wrap, img);
     tiles.appendChild(wrap);
   });
 }
@@ -1545,6 +1563,102 @@ function avisarPainelGerado() {
   } catch (_) {}
 }
 
+// ---------- de quem é cada imagem (Laudo-Guard) ----------
+// A imagem que entra pode ser de outro paciente: sobra de uma pasta, da área de
+// transferência ou do exame anterior no visualizador. A pergunta é pelo PACIENTE, e não pelo
+// AN: a montagem pode juntar mais de um exame dele. Quem sabe é a extensão (50.1.0): ela
+// lê o nome do arquivo, guarda de qual exame é cada figura que os nossos apps geram e
+// pergunta ao Lynx. Daqui vai só a impressão digital dos PIXELS (SHA-256), que sobrevive ao
+// Ctrl+V; a imagem não sai da página. Sem a extensão, nada disto aparece.
+let ponteViva = false;          // a extensão já respondeu alguma coisa nesta página
+let ponteSemFigura = false;     // extensão anterior à 50.1.0: três silêncios, e não espera mais
+let figuraRespondeu = false, figuraCalada = 0;
+let pedidosFigura = 0;
+const ESPERA_FIGURA_MS = 700;
+
+function pedirFigura(msg) {
+  if (!ponteViva || ponteSemFigura) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const id = `rg${++pedidosFigura}`;
+    const fim = (r) => { clearTimeout(t); window.removeEventListener('message', ouvir); resolve(r); };
+    const ouvir = (ev) => {
+      const m = ev.data;
+      if (ev.source === window && m && m.source === 'laudoguard-ext' && m.type === 'FIGURA_RESULT' && m.id === id) { figuraRespondeu = true; fim(m.ok ? m : null); }
+    };
+    const t = setTimeout(() => { if (!figuraRespondeu && ++figuraCalada >= 3) ponteSemFigura = true; fim(null); }, ESPERA_FIGURA_MS);
+    window.addEventListener('message', ouvir);
+    window.postMessage({ source: 'radiogrid', type: 'FIGURA', id, ...msg }, window.location.origin);
+  });
+}
+
+// `<largura>x<altura>:<sha256 dos pixels RGBA>` — a mesma conta do Plus e da extensão.
+async function impressaoDaImagem(blob) {
+  try {
+    const bmp = await createImageBitmap(blob), c = document.createElement('canvas');
+    c.width = bmp.width; c.height = bmp.height;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(bmp, 0, 0); bmp.close();
+    const h = await crypto.subtle.digest('SHA-256', ctx.getImageData(0, 0, c.width, c.height).data);
+    return `${c.width}x${c.height}:` + [...new Uint8Array(h)].map(x => x.toString(16).padStart(2, '0')).join('');
+  } catch (_) { return null; }
+}
+
+const deOutroPaciente = (im) => !!(im.fig && im.fig.selo && im.fig.selo.tom === 'grave');
+
+/** `novas`: [imagem, arquivo]. Anota em cada uma o que a extensão disser, e avisa. */
+async function identificarImagens(novas) {
+  if (!ponteViva || ponteSemFigura || !novas.length) return;
+  await Promise.all(novas.map(async ([im, arquivo]) => {
+    const chave = await impressaoDaImagem(arquivo);
+    const r = chave && await pedirFigura({ acao: 'identificar', chave, nome: arquivo.name });
+    if (r) im.fig = { origem: r.origem, selo: r.selo };
+  }));
+  mostrarSelos(novas.map(([im]) => im));
+}
+
+/** O exame do RIS mudou (ou um painel foi reaberto): a mesma imagem, outra resposta. */
+async function reavaliarImagens() {
+  const todas = [...images, ...cmp.left, ...cmp.right].filter(im => im.fig);
+  if (!todas.length) return;
+  const texto = (im) => im.fig.selo && im.fig.selo.texto, antes = todas.map(texto);
+  await Promise.all(todas.map(async (im) => {
+    const r = await pedirFigura({ acao: 'avaliar', origem: im.fig.origem });
+    if (r) im.fig = { origem: im.fig.origem, selo: r.selo };
+  }));
+  mostrarSelos(todas.filter((im, i) => texto(im) !== antes[i]));
+}
+
+function mostrarSelos(mudaram) {
+  if (!mudaram.length) return;
+  renderEditor(); renderCompare();
+  const comAviso = mudaram.filter(im => im.fig && im.fig.selo && ['aviso', 'grave'].includes(im.fig.selo.tom));
+  if (!comAviso.length) return;
+  const graves = comAviso.filter(deOutroPaciente);
+  const lista = graves.length ? graves : comAviso;
+  toast(graves.length ? 'red' : 'yellow', graves.length ? '⚠️ Imagem de outro paciente' : '⚠️ Confira a imagem',
+    `${lista[0].fig.selo.texto.replace('⚠ ', '')}.${lista.length > 1 ? ` E mais ${lista.length - 1}.` : ''}${graves.some(im => images.includes(im)) && images.length === 4 ? ' O painel não foi gerado sozinho.' : ''}`);
+}
+
+function seloDaFigura(wrap, im) {
+  if (!im.fig || !im.fig.selo) return;
+  const d = document.createElement('div');
+  d.className = 'fig-selo ' + im.fig.selo.tom;
+  d.textContent = im.fig.selo.texto;
+  wrap.appendChild(d);
+}
+
+/** O painel é do exame mostrado, e leva junto a origem de cada imagem de dentro. */
+function origemDoPainel(r) {
+  const imgs = r.kind === 'compare' ? [...r.left, ...r.right] : r.images;
+  const fontes = imgs.map(im => ({ origem: (im.fig && im.fig.origem) || null }));
+  return { an: risAn || null, pid: risIdPaciente || null, exame: risExame || null, fontes };
+}
+async function registrarPainel(blob, origem) {
+  if (!ponteViva || ponteSemFigura) return;
+  const chave = await impressaoDaImagem(blob);
+  if (chave) await pedirFigura({ acao: 'registrar', chave, origem });
+}
+
 // Limpa o aviso âmbar quando o usuário age (gera painel / limpa editor).
 function limparAvisoContexto() {
   if (ultimoCtxKey !== null && $('lg-status').classList.contains('warn')) atualizarContextoUI(true);
@@ -1553,6 +1667,7 @@ function limparAvisoContexto() {
 window.addEventListener('message', (ev) => {
   if (ev.source !== window) return;
   const m = ev.data;
+  if (m && m.source === 'laudoguard-ext') ponteViva = true;
   if (!m || m.source !== 'laudoguard-ext' || m.type !== 'RIS_CONTEXT') return;
   const manual = Date.now() < manualPullUntil; manualPullUntil = 0;
   const p = m.payload;
@@ -1562,9 +1677,12 @@ window.addEventListener('message', (ev) => {
     const mudou = !primeiro && novoKey !== ultimoCtxKey;
     risPaciente = p.paciente || '';
     risIdPaciente = p.idPaciente || '';
+    const outroAn = risAn !== (p.an || '');
+    risAn = p.an || '';
     risExame = p.exame || '';
     risFonte = p.fonte || '';
     ultimoCtxKey = novoKey;
+    if (primeiro || mudou || outroAn) void reavaliarImagens();
     if (mudou && edicaoIniciada()) {
       // Trocou o paciente/exame no meio de uma edição já iniciada → alerta âmbar + toast.
       atualizarContextoUI(true, true);
