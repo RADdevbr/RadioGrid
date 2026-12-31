@@ -145,6 +145,7 @@
   .mode-pane.active { display: block; }
 
   /* ---------- Comparative ---------- */
+  .cmp-lynx { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; font-size: 12px; color: var(--text-dim); }
   .cmp-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }  /* margem vem do .grid-holder */
   .cmp-col { border: 1px solid var(--border); border-radius: 8px; padding: 12px; }
   .cmp-col > .cmp-label { font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: var(--text-dim); font-weight: 600; margin-bottom: 8px; }
@@ -298,6 +299,11 @@
     color: var(--accent); padding: 2px 10px; font-size: 11px; font-weight: 600; line-height: 1.4; display: block; white-space: nowrap;
   }
   .tile .adjust-btn:hover { border-color: var(--accent); }
+  .tile .lado-btn {
+    position: absolute; top: 4px; left: 4px; z-index: 3; background: rgba(0,0,0,.7); border: none; border-radius: 4px;
+    color: var(--text); padding: 1px 7px; font-size: 13px; display: block;
+  }
+  .tile .lado-btn:disabled { opacity: .35; }
 
   /* ---------- Adjust overlay ---------- */
   .adjust-overlay {
@@ -392,6 +398,7 @@
           <div id="dropzone" class="dropzone">
             <span>Arraste imagens aqui, ou</span>
             <button onclick="document.getElementById('file-input').click()">Escolher arquivos…</button>
+            <button class="lynx-btn" onclick="trazerDoLynx()" title="As imagens do Painel de imagens do Lynx Viewer, com a legenda e o recorte. Precisa da extensão Laudo-Guard.">Trazer do Lynx</button>
           </div>
           <input type="file" id="file-input" accept="image/*" multiple style="display:none" onchange="addFiles(this.files); this.value='';">
         </div>
@@ -436,6 +443,10 @@
     <div class="mode-pane" id="pane-compare">
       <div class="editor-row">
       <div class="editor-card">
+        <div class="cmp-lynx">
+          <button class="lynx-btn" onclick="trazerDoLynx()" title="As imagens do Painel de imagens do Lynx Viewer, com a legenda e o recorte. Precisa da extensão Laudo-Guard.">Trazer do Lynx</button>
+          <span>A do exame do laudo vai para “Data atual”; a de outro exame do paciente, para “Data anterior”.</span>
+        </div>
         <div class="grid-holder">
         <div class="cmp-grid">
           <div class="cmp-col">
@@ -520,7 +531,7 @@
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
-const APP_VERSION = 'v3.17.0';  // marcador de versão exibido no cabeçalho
+const APP_VERSION = 'v3.18.0';  // marcador de versão exibido no cabeçalho
 
 // Contexto de paciente recebido do Laudo-Guard (extensão) via postMessage.
 let risPaciente = '', risIdPaciente = '', risAn = '', risExame = '', risFonte = '';
@@ -1282,7 +1293,16 @@ function renderCompareColumn(side) {
     const adjb = document.createElement('button'); adjb.className = 'adjust-btn'; adjb.textContent = 'Ajustar';
     adjb.title = 'Ajustar enquadramento (girar/pan/zoom)';
     adjb.onclick = (e) => { e.stopPropagation(); openIt(); };
-    tile.appendChild(thumb); tile.appendChild(adjb); tile.appendChild(rm);
+    const outro = side === 'left' ? 'right' : 'left';
+    const lado = document.createElement('button'); lado.className = 'lado-btn'; lado.textContent = '⇄';
+    lado.title = outro === 'left' ? 'Passar para “Data anterior”' : 'Passar para “Data atual”';
+    lado.disabled = cmp[outro].length >= 2;
+    lado.onclick = (e) => {
+      e.stopPropagation();
+      cmp[side] = cmp[side].filter(x => x.id !== img.id); cmp[outro].push(img);
+      renderCompare();
+    };
+    tile.appendChild(thumb); tile.appendChild(lado); tile.appendChild(adjb); tile.appendChild(rm);
     aplicarGhost(tile, img, celulaCompare());
     wrap.appendChild(tile);
     wrap.appendChild(capInput(img));
@@ -1563,6 +1583,86 @@ function avisarPainelGerado() {
   } catch (_) {}
 }
 
+// ---------- as imagens do painel do Lynx (Laudo-Guard 54.0.0) ----------
+// O viewer guarda até 4 imagens no "Painel de imagens" dele. A extensão as busca no próprio
+// computador e as entrega aqui separadas, com a legenda, o recorte e a origem lida do DICOM.
+// A de outro paciente ela nem manda.
+let ponteComLynx = false;       // o RIS_CONTEXT disse que esta extensão tem a rota
+let pedidosLynx = 0;
+const ESPERA_LYNX_MS = 25000;   // a extensão desiste antes disto e responde com o motivo
+
+function pedirAoLynx(ja, vagas) {
+  return new Promise((resolve) => {
+    const id = `lx${++pedidosLynx}`;
+    const fim = (r) => { clearTimeout(t); window.removeEventListener('message', ouvir); resolve(r); };
+    const ouvir = (ev) => {
+      const m = ev.data;
+      if (ev.source === window && m && m.source === 'laudoguard-ext' && m.type === 'LYNX_PAINEL_RESULT' && m.id === id) fim(m);
+    };
+    const t = setTimeout(() => fim(null), ESPERA_LYNX_MS);
+    window.addEventListener('message', ouvir);
+    window.postMessage({ source: 'radiogrid', type: 'LYNX_PAINEL', id, ja, vagas }, window.location.origin);
+  });
+}
+
+/** De que lado do Comparativo entra cada quadro. O que não diz de que exame é vai para o lado mais vazio.
+ *  `vagas`: { left, right }. */
+function repartirPorLado(quadros, vagas) {
+  const v = { ...vagas }, r = { left: [], right: [], fora: 0, semLado: 0 };
+  const por = (q, lado) => { if (v[lado] > 0) { v[lado]--; r[lado].push(q); return true; } r.fora++; return false; };
+  quadros.filter(q => q.doExame !== null).forEach(q => por(q, q.doExame ? 'right' : 'left'));
+  quadros.filter(q => q.doExame === null).forEach(q => { if (por(q, v.left > v.right ? 'left' : 'right')) r.semLado++; });
+  return r;
+}
+
+function pngEmBlob(b64) {
+  const b = atob(b64), u = new Uint8Array(b.length);
+  for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i);
+  return new Blob([u], { type: 'image/png' });
+}
+
+async function trazerDoLynx() {
+  if (!ponteComLynx) {
+    toast('yellow', 'Trazer do Lynx', ponteViva
+      ? 'Atualize a extensão Laudo-Guard para a versão 54.0.0 ou mais nova e recarregue esta página'
+      : 'Precisa da extensão Laudo-Guard instalada, com o RadioGrid aberto em raddevbr.github.io');
+    return;
+  }
+  const botoes = [...document.querySelectorAll('.lynx-btn')], modo = mode;
+  const doModo = () => (modo === 'compare' ? [...cmp.left, ...cmp.right] : images);
+  botoes.forEach(b => { b.disabled = true; b.textContent = 'Pedindo ao Lynx…'; });
+  try {
+    const r = await pedirAoLynx(doModo().map(im => im.lynx).filter(Boolean), 4 - doModo().length);
+    if (!r || !r.ok) { toast('yellow', 'Nada veio do Lynx', (r && r.frase) || 'A extensão não respondeu. Recarregue esta página e tente de novo'); return; }
+    const abertas = [], contexto = ultimoCtxKey + '|' + risAn;
+    for (const q of r.quadros) {
+      const el = await loadImage(pngEmBlob(q.png));
+      if (!el) { toast('red', 'Trazer do Lynx', 'O navegador não abriu uma das imagens. Nada foi trazido'); return; }
+      abertas.push({ doExame: q.doExame, im: { id: nextId++, name: `lynx-${q.id}.png`, el, tf: { ...defaultTf(), ...q.ajuste }, cap: q.legenda || '', lynx: q.id, fig: { origem: q.origem, selo: q.selo } } });
+    }
+    // A espera foi longa: outra imagem pode ter entrado nesse meio tempo.
+    let fora = 0, aviso = '';
+    const novas = [];
+    if (modo === 'compare') {
+      const p = repartirPorLado(abertas, { left: 2 - cmp.left.length, right: 2 - cmp.right.length });
+      for (const lado of ['left', 'right']) p[lado].forEach(({ im }) => { cmp[lado].push(im); novas.push(im); });
+      fora = p.fora;
+      if (fora) aviso += ` Cabem 2 de cada lado: ${fora === 1 ? '1 ficou' : fora + ' ficaram'} de fora.`;
+      if (p.semLado) aviso += ' Sem o AN não dá para saber o exame: confira os lados (⇄ troca).';
+    } else {
+      abertas.forEach(({ im }) => { if (images.length < 4) { images.push(im); novas.push(im); } else fora++; });
+      if (fora) aviso += ' A fila encheu enquanto o Lynx respondia.';
+    }
+    renderEditor(); renderCompare();
+    toast(novas.length && !r.erro && !aviso ? 'green' : 'yellow', 'Trazer do Lynx', r.frase + aviso);
+    mostrarSelos(novas);
+    if (contexto !== ultimoCtxKey + '|' + risAn) await reavaliarImagens();
+    if (modo === 'panel' && novas.length && images.length === 4 && !images.some(deOutroPaciente)) generatePanel();
+  } finally {
+    botoes.forEach(b => { b.disabled = false; b.textContent = 'Trazer do Lynx'; });
+  }
+}
+
 // ---------- de quem é cada imagem (Laudo-Guard) ----------
 // A imagem que entra pode ser de outro paciente: sobra de uma pasta, da área de
 // transferência ou do exame anterior no visualizador. A pergunta é pelo PACIENTE, e não pelo
@@ -1669,6 +1769,7 @@ window.addEventListener('message', (ev) => {
   const m = ev.data;
   if (m && m.source === 'laudoguard-ext') ponteViva = true;
   if (!m || m.source !== 'laudoguard-ext' || m.type !== 'RIS_CONTEXT') return;
+  ponteComLynx = Array.isArray(m.recursos) && m.recursos.includes('lynx-painel');
   const manual = Date.now() < manualPullUntil; manualPullUntil = 0;
   const p = m.payload;
   if (p && (p.idPaciente || p.paciente || p.exame)) {
