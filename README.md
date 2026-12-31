@@ -137,6 +137,19 @@ sozinho** ao completar 4 imagens: é preciso clicar em **"Gerar painel"**.
 - Para a extensão vão só a impressão digital dos pixels (SHA-256), o ID, o AN e o nome do
   exame. **A imagem não sai da página.**
 
+### Trazer do Lynx (Laudo-Guard 54.0.0+)
+
+No Lynx Viewer, o **Painel de imagens** guarda até 4 imagens. O botão **"Trazer do Lynx"**, ao lado
+de "Escolher arquivos…", põe essas imagens aqui, separadas, cada uma com a legenda e o recorte que
+tinha lá. Se com elas a fila chega a 4, o painel é gerado, como nas imagens arrastadas.
+
+- Quem fala com o Lynx é a extensão, no próprio computador. Imagem que o DICOM diz ser de **outro
+  paciente** não é entregue à página.
+- No **Comparativo**, a imagem do exame do laudo vai para "Data atual" e a de outro exame do mesmo
+  paciente, para "Data anterior". Sem o AN não dá para saber: elas são divididas entre os lados, com
+  um aviso. O **⇄** no canto da imagem a passa para o outro lado. As datas continuam digitadas.
+- Pedir de novo não repete a imagem que já está na fila.
+
 ## Formato WebRIS-safe
 
 Os painéis são gerados num **canvas 640×500 px** (largura nativa da coluna)
@@ -208,6 +221,7 @@ Linux quanto no Mac do usuário final.
 
 ```bash
 python3 -m unittest test_radiogrid -v
+node test_web.mjs                        # a versão web: de que lado entra cada imagem do Lynx, e o caminho do botão
 ```
 
 ## Como funciona
